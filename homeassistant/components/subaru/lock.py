@@ -30,12 +30,12 @@ async def async_setup_entry(
     """Set up the Subaru locks by config_entry."""
     coordinator = config_entry.runtime_data.coordinator
     controller = config_entry.runtime_data.controller
-    vehicle_info = config_entry.runtime_data.vehicles
-    async_add_entities(
-        SubaruLock(vehicle, controller, coordinator)
-        for vehicle in vehicle_info.values()
-        if vehicle[VEHICLE_HAS_REMOTE_SERVICE]
-    )
+    for vin, vehicle in config_entry.runtime_data.vehicles.items():
+        if vehicle[VEHICLE_HAS_REMOTE_SERVICE]:
+            async_add_entities(
+                [SubaruLock(vehicle, controller, coordinator)],
+                config_subentry_id=config_entry.runtime_data.subentry_ids[vin],
+            )
 
 
 class SubaruLock(SubaruCoordinatorEntity, LockEntity):

@@ -9,12 +9,17 @@ from homeassistant.components.homeassistant import (
     DOMAIN as HA_DOMAIN,
     HomeAssistantService,
 )
-from homeassistant.components.subaru.const import DOMAIN
+from homeassistant.components.sensor import DOMAIN as SENSOR_DOMAIN
+from homeassistant.components.subaru.const import (
+    CONF_CLIMATE_PRESET,
+    DOMAIN,
+    SUBENTRY_TYPE_VEHICLE,
+)
 from homeassistant.components.subaru.services import SubaruService
 from homeassistant.config_entries import SOURCE_REAUTH, ConfigEntryState
 from homeassistant.const import CommonServiceArgument
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from .api_responses import (
     TEST_VIN_1_G1,
@@ -28,6 +33,7 @@ from .api_responses import (
 from .conftest import (
     MOCK_API_FETCH,
     MOCK_API_UPDATE,
+    TEST_CONFIG_ENTRY,
     TEST_ENTITY_ID,
     setup_subaru_config_entry,
 )
@@ -47,6 +53,7 @@ async def test_setup_ev(hass: HomeAssistant, ev_entry) -> None:
     check_entry = hass.config_entries.async_get_entry(ev_entry.entry_id)
     assert check_entry
     assert check_entry.state is ConfigEntryState.LOADED
+    assert [s.unique_id for s in check_entry.subentries.values()] == [TEST_VIN_2_EV]
 
 
 async def test_setup_g3(hass: HomeAssistant, subaru_config_entry) -> None:
@@ -219,3 +226,56 @@ async def test_unload_entry(hass: HomeAssistant, ev_entry) -> None:
     assert await hass.config_entries.async_unload(ev_entry.entry_id)
     await hass.async_block_till_done()
     assert ev_entry.state is ConfigEntryState.NOT_LOADED
+
+
+async def test_migrate_vehicles_to_subentries(
+    hass: HomeAssistant,
+    device_registry: dr.DeviceRegistry,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    """Test existing vehicle devices and entities move to vehicle subentries."""
+    entry = MockConfigEntry(**{**TEST_CONFIG_ENTRY, "minor_version": 1})
+    entry.add_to_hass(hass)
+    device = device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, TEST_VIN_2_EV)},
+        name="test_vehicle_2",
+    )
+    entity = entity_registry.async_get_or_create(
+        SENSOR_DOMAIN,
+        DOMAIN,
+        f"{TEST_VIN_2_EV}_ODOMETER",
+        config_entry=entry,
+        device_id=device.id,
+    )
+    disabled = entity_registry.async_get_or_create(
+        SENSOR_DOMAIN,
+        DOMAIN,
+        f"{TEST_VIN_2_EV}_RANGE",
+        config_entry=entry,
+        device_id=device.id,
+        disabled_by=er.RegistryEntryDisabler.USER,
+    )
+
+    # The migration runs even when the account cannot be reached
+    await setup_subaru_config_entry(
+        hass, entry, connect_effect=SubaruException("503 Error")
+    )
+
+    assert entry.state is ConfigEntryState.SETUP_RETRY
+    assert entry.minor_version == 2
+    subentry = next(iter(entry.subentries.values()))
+    assert subentry.subentry_type == SUBENTRY_TYPE_VEHICLE
+    assert subentry.unique_id == TEST_VIN_2_EV
+    assert subentry.title == "test_vehicle_2"
+    assert subentry.data == {CONF_CLIMATE_PRESET: "Auto"}
+    assert device_registry.async_get(device.id).config_subentry_id == (
+        subentry.subentry_id
+    )
+    entity_entry = entity_registry.async_get(entity.entity_id)
+    assert entity_entry.unique_id == f"{TEST_VIN_2_EV}_ODOMETER"
+    assert entity_entry.config_subentry_id == subentry.subentry_id
+    disabled_entry = entity_registry.async_get(disabled.entity_id)
+    assert disabled_entry.unique_id == f"{TEST_VIN_2_EV}_RANGE"
+    assert disabled_entry.config_subentry_id == subentry.subentry_id
+    assert disabled_entry.disabled_by is er.RegistryEntryDisabler.USER

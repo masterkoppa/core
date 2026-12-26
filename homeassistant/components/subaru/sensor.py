@@ -222,11 +222,11 @@ async def async_setup_entry(
 ) -> None:
     """Set up the Subaru sensors by config_entry."""
     coordinator = config_entry.runtime_data.coordinator
-    vehicle_info = config_entry.runtime_data.vehicles
-    entities = []
-    for info in vehicle_info.values():
-        entities.extend(create_vehicle_sensors(info, coordinator))
-    async_add_entities(entities)
+    for vin, info in config_entry.runtime_data.vehicles.items():
+        async_add_entities(
+            create_vehicle_sensors(info, coordinator),
+            config_subentry_id=config_entry.runtime_data.subentry_ids[vin],
+        )
 
 
 def create_vehicle_sensors(

@@ -240,10 +240,7 @@ async def async_setup_entry(
 ) -> None:
     """Set up the Subaru binary sensors by config_entry."""
     coordinator = config_entry.runtime_data.coordinator
-    vehicle_info = config_entry.runtime_data.vehicles
-
-    entities: list[SubaruBinarySensor] = []
-    for info in vehicle_info.values():
+    for vin, info in config_entry.runtime_data.vehicles.items():
         # Doors/windows/locks/health are only reported on Gen2+ vehicles.
         if info[VEHICLE_API_GEN] not in GEN_2_AND_NEWER:
             continue
@@ -265,11 +262,13 @@ async def async_setup_entry(
         features = vehicle_data.get(VEHICLE_FEATURES) or []
         descriptions.extend(_build_mil_descriptions(features))
 
-        entities.extend(
-            SubaruBinarySensor(info, coordinator, description)
-            for description in descriptions
+        async_add_entities(
+            (
+                SubaruBinarySensor(info, coordinator, description)
+                for description in descriptions
+            ),
+            config_subentry_id=config_entry.runtime_data.subentry_ids[vin],
         )
-    async_add_entities(entities)
 
 
 class SubaruBinarySensor(SubaruCoordinatorEntity, BinarySensorEntity):

@@ -10,29 +10,44 @@ from subarulink.exceptions import InvalidCredentials, InvalidPIN, SubaruExceptio
 
 from homeassistant import config_entries
 from homeassistant.components.subaru import config_flow
-from homeassistant.components.subaru.const import CONF_UPDATE_ENABLED, DOMAIN
+from homeassistant.components.subaru.const import (
+    CONF_CLIMATE_PRESET,
+    CONF_UPDATE_ENABLED,
+    DOMAIN,
+    SUBENTRY_TYPE_VEHICLE,
+    VEHICLE_HAS_EV,
+    VEHICLE_HAS_REMOTE_START,
+)
 from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.const import CONF_DEVICE_ID, CONF_PASSWORD, CONF_PIN
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 
+from .api_responses import TEST_VIN_2_EV, TEST_VIN_3_G3, VEHICLE_DATA
 from .conftest import (
+    MOCK_API,
     MOCK_API_2FA_CONTACTS,
     MOCK_API_2FA_REQUEST,
     MOCK_API_2FA_VERIFY,
     MOCK_API_CONNECT,
     MOCK_API_DEVICE_REGISTERED,
+    MOCK_API_GET_SUBSCRIPTION_STATUS,
+    MOCK_API_GET_VEHICLES,
     MOCK_API_IS_PIN_REQUIRED,
     MOCK_API_TEST_PIN,
     MOCK_API_UPDATE_SAVED_PIN,
+    MOCK_API_VIN_TO_NAME,
     TEST_CONFIG,
     TEST_CREDS,
     TEST_DEVICE_ID,
     TEST_PIN,
     TEST_USERNAME,
+    add_vehicle_subentry,
+    setup_subaru_config_entry,
 )
 
 ASYNC_SETUP_ENTRY = "homeassistant.components.subaru.async_setup_entry"
+MOCK_API_LIST_CLIMATE_PRESETS = f"{MOCK_API}list_climate_preset_names"
 MOCK_2FA_CONTACTS = {
     "phone": "123-123-1234",
     "userName": "email@addr.com",
@@ -136,7 +151,7 @@ async def test_user_form_pin_not_required(
         "version": 1,
         "data": deepcopy(TEST_CONFIG),
         "options": {},
-        "minor_version": 1,
+        "minor_version": 2,
         "subentries": (),
     }
 
@@ -180,6 +195,9 @@ async def test_registered_no_pin_required(hass: HomeAssistant, user_form) -> Non
             MOCK_API_DEVICE_REGISTERED, new_callable=PropertyMock
         ) as mock_device_registered,
         patch(MOCK_API_IS_PIN_REQUIRED, return_value=False),
+        patch(MOCK_API_GET_VEHICLES, return_value=[TEST_VIN_2_EV, TEST_VIN_3_G3]),
+        patch(MOCK_API_GET_SUBSCRIPTION_STATUS, side_effect=[True, False]),
+        patch(MOCK_API_VIN_TO_NAME, return_value="test_vehicle_2"),
         patch(ASYNC_SETUP_ENTRY, return_value=None),
     ):
         mock_device_registered.return_value = True
@@ -187,6 +205,14 @@ async def test_registered_no_pin_required(hass: HomeAssistant, user_form) -> Non
             user_form["flow_id"], user_input=TEST_CREDS
         )
     assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["subentries"] == [
+        {
+            "data": {CONF_CLIMATE_PRESET: "Auto"},
+            "subentry_type": SUBENTRY_TYPE_VEHICLE,
+            "title": "test_vehicle_2",
+            "unique_id": TEST_VIN_2_EV,
+        }
+    ]
 
 
 async def test_two_factor_request_success(
@@ -397,7 +423,7 @@ async def test_pin_form_success(hass: HomeAssistant, pin_form) -> None:
         "version": 1,
         "data": TEST_CONFIG,
         "options": {},
-        "minor_version": 1,
+        "minor_version": 2,
         "subentries": (),
     }
     result["data"][CONF_DEVICE_ID] = TEST_DEVICE_ID
@@ -580,6 +606,105 @@ async def test_reauth_errors(
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reauth_successful"
     assert entry.data[CONF_PASSWORD] == "new_password"
+
+
+async def test_vehicle_subentry_user_aborts(
+    hass: HomeAssistant, ev_entry: MockConfigEntry
+) -> None:
+    """Test vehicles cannot be added by hand."""
+    result = await hass.config_entries.subentries.async_init(
+        (ev_entry.entry_id, SUBENTRY_TYPE_VEHICLE),
+        context={"source": config_entries.SOURCE_USER},
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "vehicles_added_automatically"
+
+
+async def test_vehicle_subentry_reconfigure(
+    hass: HomeAssistant, ev_entry: MockConfigEntry
+) -> None:
+    """Test changing the climate preset of a vehicle."""
+    subentry_id = ev_entry.runtime_data.subentry_ids[TEST_VIN_2_EV]
+
+    with patch(
+        MOCK_API_LIST_CLIMATE_PRESETS, return_value=["Auto", "Full Heat"]
+    ) as mock_list_presets:
+        result = await ev_entry.start_subentry_reconfigure_flow(hass, subentry_id)
+    mock_list_presets.assert_called_once_with(TEST_VIN_2_EV)
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "reconfigure"
+
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {CONF_CLIMATE_PRESET: "Full Heat"}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reconfigure_successful"
+    assert ev_entry.subentries[subentry_id].data == {CONF_CLIMATE_PRESET: "Full Heat"}
+
+
+async def test_vehicle_subentry_remote_start_not_supported(
+    hass: HomeAssistant, subaru_config_entry: MockConfigEntry
+) -> None:
+    """Test reconfigure aborts for a vehicle without remote start."""
+    await setup_subaru_config_entry(
+        hass,
+        subaru_config_entry,
+        vehicle_data={
+            **VEHICLE_DATA[TEST_VIN_2_EV],
+            VEHICLE_HAS_REMOTE_START: False,
+            VEHICLE_HAS_EV: False,
+        },
+    )
+
+    result = await subaru_config_entry.start_subentry_reconfigure_flow(
+        hass, subaru_config_entry.runtime_data.subentry_ids[TEST_VIN_2_EV]
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "remote_start_not_supported"
+
+
+async def test_vehicle_subentry_reconfigure_vehicle_not_found(
+    hass: HomeAssistant, subaru_config_entry: MockConfigEntry
+) -> None:
+    """Test reconfigure aborts when the vehicle left the account."""
+    subentry = add_vehicle_subentry(hass, subaru_config_entry, "Auto")
+    await setup_subaru_config_entry(
+        hass,
+        subaru_config_entry,
+        vehicle_list=[TEST_VIN_3_G3],
+        vehicle_data=VEHICLE_DATA[TEST_VIN_3_G3],
+    )
+
+    result = await subaru_config_entry.start_subentry_reconfigure_flow(
+        hass, subentry.subentry_id
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "vehicle_not_found"
+
+
+async def test_vehicle_subentry_cannot_connect(
+    hass: HomeAssistant, ev_entry: MockConfigEntry
+) -> None:
+    """Test reconfigure aborts when the climate presets cannot be fetched."""
+    with patch(MOCK_API_LIST_CLIMATE_PRESETS, side_effect=SubaruException("403")):
+        result = await ev_entry.start_subentry_reconfigure_flow(
+            hass, ev_entry.runtime_data.subentry_ids[TEST_VIN_2_EV]
+        )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "cannot_connect"
+
+
+async def test_vehicle_subentry_entry_not_loaded(
+    hass: HomeAssistant, subaru_config_entry: MockConfigEntry
+) -> None:
+    """Test reconfigure aborts when the config entry is not loaded."""
+    subentry = add_vehicle_subentry(hass, subaru_config_entry, "Auto")
+
+    result = await subaru_config_entry.start_subentry_reconfigure_flow(
+        hass, subentry.subentry_id
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "entry_not_loaded"
 
 
 @pytest.fixture

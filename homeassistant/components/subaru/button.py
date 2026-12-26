@@ -11,6 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .const import (
+    CONF_CLIMATE_PRESET,
     SERVICE_REMOTE_START,
     SERVICE_REMOTE_STOP,
     VEHICLE_HAS_EV,
@@ -25,14 +26,20 @@ from .remote_service import async_call_remote_service
 class SubaruButtonEntityDescription(ButtonEntityDescription):
     """Describes a Subaru button entity."""
 
-    arg: Callable[[dict[str, Any]], str | None] | None = None
+    arg: Callable[[SubaruConfigEntry, str], str | None] | None = None
+
+
+def _climate_preset(entry: SubaruConfigEntry, vin: str) -> str:
+    """Return the remote start climate preset set for the vehicle."""
+    subentry_id = entry.runtime_data.subentry_ids[vin]
+    return entry.subentries[subentry_id].data[CONF_CLIMATE_PRESET]
 
 
 REMOTE_BUTTONS = [
     SubaruButtonEntityDescription(
         key=SERVICE_REMOTE_START,
         translation_key="remote_start",
-        arg=lambda _: "Auto",
+        arg=_climate_preset,
     ),
     SubaruButtonEntityDescription(
         key=SERVICE_REMOTE_STOP,
@@ -49,13 +56,15 @@ async def async_setup_entry(
     """Set up the Subaru remote service buttons by config_entry."""
     coordinator = config_entry.runtime_data.coordinator
     controller = config_entry.runtime_data.controller
-    vehicle_info = config_entry.runtime_data.vehicles
-    async_add_entities(
-        SubaruButton(vehicle, controller, coordinator, description)
-        for vehicle in vehicle_info.values()
-        if vehicle[VEHICLE_HAS_REMOTE_START] or vehicle[VEHICLE_HAS_EV]
-        for description in REMOTE_BUTTONS
-    )
+    for vin, vehicle in config_entry.runtime_data.vehicles.items():
+        if vehicle[VEHICLE_HAS_REMOTE_START] or vehicle[VEHICLE_HAS_EV]:
+            async_add_entities(
+                (
+                    SubaruButton(vehicle, controller, coordinator, description)
+                    for description in REMOTE_BUTTONS
+                ),
+                config_subentry_id=config_entry.runtime_data.subentry_ids[vin],
+            )
 
 
 class SubaruButton(SubaruCoordinatorEntity, ButtonEntity):
@@ -79,7 +88,7 @@ class SubaruButton(SubaruCoordinatorEntity, ButtonEntity):
     async def async_press(self) -> None:
         """Press the button."""
         arg = (
-            self.entity_description.arg(self.vehicle_info)
+            self.entity_description.arg(self.coordinator.config_entry, self.vin)
             if self.entity_description.arg
             else None
         )

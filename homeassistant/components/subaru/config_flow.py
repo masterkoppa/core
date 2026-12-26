@@ -16,9 +16,13 @@ from subarulink.const import COUNTRY_CAN, COUNTRY_USA
 
 from homeassistant.config_entries import (
     SOURCE_REAUTH,
+    ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
+    ConfigSubentryData,
+    ConfigSubentryFlow,
     OptionsFlow,
+    SubentryFlowResult,
 )
 from homeassistant.const import (
     CONF_COUNTRY,
@@ -29,9 +33,22 @@ from homeassistant.const import (
 )
 from homeassistant.core import callback
 from homeassistant.helpers import aiohttp_client, config_validation as cv
+from homeassistant.helpers.selector import (
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+)
 from homeassistant.util import dt as dt_util
 
-from .const import CONF_UPDATE_ENABLED, DOMAIN
+from .const import (
+    CONF_CLIMATE_PRESET,
+    CONF_UPDATE_ENABLED,
+    DEFAULT_CLIMATE_PRESET,
+    DOMAIN,
+    SUBENTRY_TYPE_VEHICLE,
+    VEHICLE_HAS_EV,
+    VEHICLE_HAS_REMOTE_START,
+)
 from .coordinator import SubaruConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
@@ -47,6 +64,7 @@ class SubaruConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Subaru."""
 
     VERSION = 1
+    MINOR_VERSION = 2
 
     def __init__(self) -> None:
         """Initialize config flow."""
@@ -78,9 +96,7 @@ class SubaruConfigFlow(ConfigFlow, domain=DOMAIN):
                     return await self.async_step_two_factor()
                 if self.controller.is_pin_required():
                     return await self.async_step_pin()
-                return self.async_create_entry(
-                    title=user_input[CONF_USERNAME], data=self.config_data
-                )
+                return self._async_create_entry()
 
         return self.async_show_form(
             step_id="user",
@@ -113,6 +129,34 @@ class SubaruConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> OptionsFlowHandler:
         """Get the options flow for this handler."""
         return OptionsFlowHandler()
+
+    @classmethod
+    @callback
+    @override
+    def async_get_supported_subentry_types(
+        cls, config_entry: SubaruConfigEntry
+    ) -> dict[str, type[ConfigSubentryFlow]]:
+        """Return subentries supported by this integration."""
+        return {SUBENTRY_TYPE_VEHICLE: VehicleSubentryFlowHandler}
+
+    def _async_create_entry(self) -> ConfigFlowResult:
+        """Create the account entry with a subentry per vehicle."""
+        if TYPE_CHECKING:
+            assert self.controller
+        return self.async_create_entry(
+            title=self.config_data[CONF_USERNAME],
+            data=self.config_data,
+            subentries=[
+                ConfigSubentryData(
+                    data={CONF_CLIMATE_PRESET: DEFAULT_CLIMATE_PRESET},
+                    subentry_type=SUBENTRY_TYPE_VEHICLE,
+                    title=self.controller.vin_to_name(vin),
+                    unique_id=vin,
+                )
+                for vin in self.controller.get_vehicles()
+                if self.controller.get_subscription_status(vin)
+            ],
+        )
 
     async def validate_login_creds(self, data):
         """Validate the user input allows us to connect.
@@ -191,9 +235,7 @@ class SubaruConfigFlow(ConfigFlow, domain=DOMAIN):
                         )
                     if self.controller.is_pin_required():
                         return await self.async_step_pin()
-                    return self.async_create_entry(
-                        title=self.config_data[CONF_USERNAME], data=self.config_data
-                    )
+                    return self._async_create_entry()
                 error = {"base": "incorrect_validation_code"}
 
         data_schema = probatio.Schema({probatio.Required(CONF_VALIDATION_CODE): str})
@@ -219,9 +261,7 @@ class SubaruConfigFlow(ConfigFlow, domain=DOMAIN):
             else:
                 _LOGGER.debug("PIN successfully tested")
                 self.config_data.update(user_input)
-                return self.async_create_entry(
-                    title=self.config_data[CONF_USERNAME], data=self.config_data
-                )
+                return self._async_create_entry()
         return self.async_show_form(step_id="pin", data_schema=PIN_SCHEMA, errors=error)
 
     async def async_step_reauth(
@@ -284,3 +324,49 @@ class OptionsFlowHandler(OptionsFlow):
             }
         )
         return self.async_show_form(step_id="init", data_schema=data_schema)
+
+
+class VehicleSubentryFlowHandler(ConfigSubentryFlow):
+    """Handle the settings of a vehicle."""
+
+    async def async_step_user(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Vehicles are added automatically."""
+        return self.async_abort(reason="vehicles_added_automatically")
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Select the climate preset used by remote start."""
+        entry: SubaruConfigEntry = self._get_entry()
+        subentry = self._get_reconfigure_subentry()
+        if entry.state is not ConfigEntryState.LOADED:
+            return self.async_abort(reason="entry_not_loaded")
+        vin = subentry.unique_id
+        if TYPE_CHECKING:
+            assert vin
+        if not (vehicle := entry.runtime_data.vehicles.get(vin)):
+            return self.async_abort(reason="vehicle_not_found")
+        if not (vehicle[VEHICLE_HAS_REMOTE_START] or vehicle[VEHICLE_HAS_EV]):
+            return self.async_abort(reason="remote_start_not_supported")
+        if user_input is not None:
+            return self.async_update_and_abort(entry, subentry, data_updates=user_input)
+
+        try:
+            presets = await entry.runtime_data.controller.list_climate_preset_names(vin)
+        except SubaruException:
+            return self.async_abort(reason="cannot_connect")
+        schema = probatio.Schema(
+            {
+                probatio.Required(CONF_CLIMATE_PRESET): SelectSelector(
+                    SelectSelectorConfig(
+                        options=presets, mode=SelectSelectorMode.DROPDOWN
+                    )
+                )
+            }
+        )
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=self.add_suggested_values_to_schema(schema, subentry.data),
+        )

@@ -27,6 +27,7 @@ from .conftest import (
     MOCK_API,
     MOCK_API_FETCH,
     MOCK_API_GET_DATA,
+    add_vehicle_subentry,
     advance_time_to_next_fetch,
     setup_subaru_config_entry,
 )
@@ -98,7 +99,27 @@ async def test_remote_start(
             blocking=True,
         )
         await hass.async_block_till_done()
-        mock_remote_start.assert_called_once()
+        mock_remote_start.assert_called_once_with(vin, "Auto")
+
+
+async def test_remote_start_vehicle_climate_preset(
+    hass: HomeAssistant, subaru_config_entry: MockConfigEntry
+) -> None:
+    """Test remote start uses the climate preset from the vehicle settings."""
+    add_vehicle_subentry(hass, subaru_config_entry, "Full Heat")
+    await setup_subaru_config_entry(hass, subaru_config_entry)
+    with (
+        patch(MOCK_API_REMOTE_START) as mock_remote_start,
+        patch(MOCK_API_FETCH),
+        patch(MOCK_API_GET_DATA, return_value=VEHICLE_STATUS_EV),
+    ):
+        await hass.services.async_call(
+            BUTTON_DOMAIN,
+            "press",
+            {ATTR_ENTITY_ID: VEHICLE_BUTTONS[TEST_VIN_2_EV]["remote_start"]},
+            blocking=True,
+        )
+    mock_remote_start.assert_called_once_with(TEST_VIN_2_EV, "Full Heat")
 
 
 @pytest.mark.parametrize(

@@ -20,12 +20,12 @@ async def async_setup_entry(
 ) -> None:
     """Set up the Subaru device tracker by config_entry."""
     coordinator = config_entry.runtime_data.coordinator
-    vehicle_info = config_entry.runtime_data.vehicles
-    async_add_entities(
-        SubaruDeviceTracker(vehicle, coordinator)
-        for vehicle in vehicle_info.values()
-        if vehicle[VEHICLE_HAS_REMOTE_SERVICE]
-    )
+    for vin, vehicle in config_entry.runtime_data.vehicles.items():
+        if vehicle[VEHICLE_HAS_REMOTE_SERVICE]:
+            async_add_entities(
+                [SubaruDeviceTracker(vehicle, coordinator)],
+                config_subentry_id=config_entry.runtime_data.subentry_ids[vin],
+            )
 
 
 class SubaruDeviceTracker(SubaruCoordinatorEntity, TrackerEntity):

@@ -8,6 +8,9 @@ DOMAIN = "subaru"
 FETCH_INTERVAL = 300
 UPDATE_INTERVAL = 7200
 CONF_UPDATE_ENABLED = "update_enabled"
+CONF_CLIMATE_PRESET = "climate_preset"
+DEFAULT_CLIMATE_PRESET = "Auto"
+SUBENTRY_TYPE_VEHICLE = "vehicle"
 
 # update coordinator name
 COORDINATOR_NAME = "subaru_data"

@@ -70,6 +70,33 @@
       }
     }
   },
+  "config_subentries": {
+    "vehicle": {
+      "abort": {
+        "cannot_connect": "[%key:common::config_flow::error::cannot_connect%]",
+        "entry_not_loaded": "The MySubaru account must be loaded to change vehicle settings.",
+        "remote_start_not_supported": "This vehicle does not support remote start.",
+        "vehicle_not_found": "This vehicle is no longer on the MySubaru account or has no active subscription.",
+        "vehicles_added_automatically": "Vehicles on your MySubaru account are added automatically."
+      },
+      "entry_type": "Vehicle",
+      "initiate_flow": {
+        "reconfigure": "Change vehicle settings",
+        "user": "Add vehicle"
+      },
+      "step": {
+        "reconfigure": {
+          "data": {
+            "climate_preset": "Climate preset"
+          },
+          "data_description": {
+            "climate_preset": "The climate preset the remote start button uses."
+          },
+          "title": "Remote start"
+        }
+      }
+    }
+  },
   "entity": {
     "binary_sensor": {
       "door_boot": {

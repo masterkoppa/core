@@ -34,6 +34,7 @@ class SubaruRuntimeData:
     controller: SubaruAPI
     coordinator: SubaruDataUpdateCoordinator
     vehicles: dict[str, dict[str, Any]]
+    subentry_ids: dict[str, str]
 
 
 class SubaruDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):

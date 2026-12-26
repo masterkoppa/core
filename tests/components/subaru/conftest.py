@@ -1,6 +1,7 @@
 """Common functions needed to setup tests for Subaru component."""
 
 from datetime import timedelta
+from types import MappingProxyType
 from typing import Any
 from unittest.mock import patch
 
@@ -11,9 +12,11 @@ from subarulink.const import COUNTRY_USA
 from homeassistant import config_entries
 from homeassistant.components.homeassistant import DOMAIN as HA_DOMAIN
 from homeassistant.components.subaru.const import (
+    CONF_CLIMATE_PRESET,
     CONF_UPDATE_ENABLED,
     DOMAIN,
     FETCH_INTERVAL,
+    SUBENTRY_TYPE_VEHICLE,
     VEHICLE_API_GEN,
     VEHICLE_HAS_EV,
     VEHICLE_HAS_REMOTE_SERVICE,
@@ -23,7 +26,7 @@ from homeassistant.components.subaru.const import (
     VEHICLE_MODEL_YEAR,
     VEHICLE_NAME,
 )
-from homeassistant.config_entries import ConfigEntryState
+from homeassistant.config_entries import ConfigEntryState, ConfigSubentry
 from homeassistant.const import (
     CONF_COUNTRY,
     CONF_DEVICE_ID,
@@ -92,6 +95,7 @@ TEST_CONFIG_ENTRY = {
     "title": TEST_CONFIG[CONF_USERNAME],
     "data": TEST_CONFIG,
     "options": TEST_OPTIONS,
+    "minor_version": 2,
     "source": config_entries.SOURCE_USER,
 }
 
@@ -177,6 +181,20 @@ async def setup_subaru_config_entry(
     ):
         await hass.config_entries.async_setup(config_entry.entry_id)
         await hass.async_block_till_done()
+
+
+def add_vehicle_subentry(
+    hass: HomeAssistant, config_entry: MockConfigEntry, climate_preset: str
+) -> ConfigSubentry:
+    """Add vehicle settings for the EV test vehicle."""
+    subentry = ConfigSubentry(
+        data=MappingProxyType({CONF_CLIMATE_PRESET: climate_preset}),
+        subentry_type=SUBENTRY_TYPE_VEHICLE,
+        title=TEST_DEVICE_NAME,
+        unique_id=TEST_VIN_2_EV,
+    )
+    hass.config_entries.async_add_subentry(config_entry, subentry)
+    return subentry
 
 
 @pytest.fixture
